@@ -1,0 +1,81 @@
+name: SecureGarage security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  passive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Static and dependency checks
+        id: static
+        continue-on-error: true
+        run: bash security/static.sh
+      - name: Passive staging scan
+        id: zap
+        continue-on-error: true
+        run: bash security/scan.sh passive
+      - name: Hash and verify evidence
+        if: always()
+        run: |
+          mkdir -p reports
+          cd reports
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: passive-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reports/
+          retention-days: 90
+      - name: Security gate
+        if: always()
+        env:
+          STATIC: ${{ steps.static.outcome }}
+          ZAP: ${{ steps.zap.outcome }}
+        run: |
+          echo "Static=$STATIC; ZAP=$ZAP" >> "$GITHUB_STEP_SUMMARY"
+          test "$STATIC" = success && test "$ZAP" = success
+  active:
+    needs: passive
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment: scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash security/scan.sh active
+      - name: Hash and verify evidence
+        if: always()
+        run: |
+          mkdir -p reports
+          cd reports
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: active-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reports/
+          retention-days: 90
+  audit:
+    needs: [passive, active]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PASSIVE: ${{ needs.passive.result }}
+          ACTIVE: ${{ needs.active.result }}
+        run: |
+          echo "Passive: $PASSIVE; Active: $ACTIVE" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Approval or rejection details: environment deployment history.' >> "$GITHUB_STEP_SUMMARY"
