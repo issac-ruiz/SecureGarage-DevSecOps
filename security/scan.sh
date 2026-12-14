@@ -11,9 +11,8 @@ for s in "$DB_PASSWORD" "$JWT_SECRET" "$ADMIN_PASSWORD"; do echo "::add-mask::$s
 trap 'docker compose down -v' EXIT
 docker compose up --build -d
 for i in {1..60}; do curl -fsS http://127.0.0.1:8000/health && break; sleep 2; done
-curl -fsS http://127.0.0.1:8000/health > reports/health.json
+curl --retry 10 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8000/health > reports/health.json
 TOKEN=$(curl -fsS -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" http://127.0.0.1:8000/api/login | jq -er .access_token)
-jq ' .servers=[{"url":"http://127.0.0.1:8000"}] ' reports/openapi.json > reports/openapi-scan.json
 echo "::add-mask::$TOKEN"
 curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/openapi.json > reports/openapi.json
 jq -e '.openapi and .paths' reports/openapi.json >/dev/null
